@@ -25,7 +25,8 @@ NEWS_FEEDS = [
     ("NPR", "https://feeds.npr.org/1001/rss.xml"),
     ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
 ]
-HEADLINES_PER_FEED = 4
+HEADLINES_PER_FEED = 2
+HISTORY_LINES = 3  # max lines for the history fact
 # ------------------------------------------------
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,7 +53,7 @@ WMO = {
 
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "kindle-dashboard/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "kindle-dashboard/1.0 (https://github.com/cletusthegreat/kindle-dashboard)"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return r.read()
 
@@ -84,6 +85,31 @@ def fetch_news():
     return out
 
 
+def fetch_history():
+    """Alternates each refresh: 'On this day' vs 'This month in history' (another day this month)."""
+    import calendar
+    import random
+    import time
+    now = datetime.now(ZoneInfo(TZ))
+    slot = int(time.time() // 1800)  # changes every 30 minutes
+    rng = random.Random(slot)
+    if slot % 2 == 0:
+        day, label = now.day, "ON THIS DAY"
+    else:
+        last = calendar.monthrange(now.year, now.month)[1]
+        day = rng.choice([d for d in range(1, last + 1) if d != now.day])
+        label = f"THIS MONTH IN HISTORY · {now.strftime('%B')} {day}"
+    url = f"https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/events/{now.month:02d}/{day:02d}"
+    try:
+        events = json.loads(get(url)).get("events", [])
+        events = [e for e in events if e.get("text") and e.get("year")]
+        e = rng.choice(events)
+        return label, f"{e['year']}: {e['text']}"
+    except Exception as ex:
+        print(f"history failed: {ex}", file=sys.stderr)
+        return None
+
+
 def mock_data():
     now = datetime.now(ZoneInfo(TZ)).replace(minute=0, second=0, microsecond=0)
     from datetime import timedelta
@@ -111,14 +137,15 @@ def mock_data():
                         "Storm brings heavy flooding to coastal regions",
                         "Central bank holds interest rates steady",
                         "Archaeologists uncover ancient city beneath farmland"])]
-    return w, n
+    hist = ("ON THIS DAY", "1905: Irish nationalist Arthur Griffith founds Sinn Féin as a political party with the main aim of establishing a dual monarchy in Ireland.")
+    return w, n, hist
 
 
 def fmt_hour(iso):
     return datetime.fromisoformat(iso).strftime("%-I%p").lower().replace("m", "")  # 3p, 11a
 
 
-def draw(weather, news):
+def draw(weather, news, history=None):
     img = Image.new("L", (WIDTH, HEIGHT), 255)
     d = ImageDraw.Draw(img)
     M = int(48 * S)  # margin
@@ -183,22 +210,41 @@ def draw(weather, news):
         pp = f"{dl['precipitation_probability_max'][i] or 0}%"
         d.text((WIDTH - M - int(150 * S) - d.textlength(hl, font=dayf), y), hl, font=dayf, fill=0)
         d.text((WIDTH - M - d.textlength(pp, font=condf), y), pp, font=condf, fill=60)
-        y += int(48 * S)
+        y += int(44 * S)
     y += int(10 * S)
     d.line((M, y, WIDTH - M, y), fill=0, width=max(2, int(3 * S)))
     y += int(28 * S)
 
-    # News
     src, hed = F("DejaVuSans-Bold.ttf", int(26 * S)), F("DejaVuSerif.ttf", int(30 * S))
     wrap_chars = int((WIDTH - 2 * M - 30 * S) / (30 * S * 0.57))
+
+    # History fact
+    if history:
+        label, fact = history
+        d.text((M, y), label, font=src, fill=70)
+        y += int(40 * S)
+        lines = textwrap.wrap(fact, wrap_chars + 2)
+        if len(lines) > HISTORY_LINES:
+            lines = lines[:HISTORY_LINES]
+            lines[-1] = lines[-1].rstrip(" ,;.") + "…"
+        hist_f = F("DejaVuSerif-Italic.ttf", int(30 * S)) if any(
+            os.path.exists(os.path.join(dd, "DejaVuSerif-Italic.ttf")) for dd in FONT_DIRS) else hed
+        for ln in lines:
+            d.text((M, y), ln, font=hist_f, fill=0)
+            y += int(38 * S)
+        y += int(18 * S)
+        d.line((M, y, WIDTH - M, y), fill=150, width=max(1, int(2 * S)))
+        y += int(24 * S)
+
+    # News
     line_h = int(38 * S)
     bottom = HEIGHT - M
     for name, titles in news:
-        if y + line_h * 2 > bottom:
+        if y + int(40 * S) + line_h * 2 > bottom:
             break
         d.text((M, y), name.upper(), font=src, fill=70)
         y += int(40 * S)
-        for t in titles:
+        for t in titles[:HEADLINES_PER_FEED]:
             lines = textwrap.wrap(t, wrap_chars)[:2]
             if y + line_h * len(lines) > bottom:
                 break
@@ -206,8 +252,8 @@ def draw(weather, news):
             for ln in lines:
                 d.text((M + int(30 * S), y), ln, font=hed, fill=0)
                 y += line_h
-            y += int(10 * S)
-        y += int(14 * S)
+            y += int(8 * S)
+        y += int(10 * S)
     if not news:
         d.text((M, y), "News unavailable right now.", font=hed, fill=80)
 
@@ -216,12 +262,12 @@ def draw(weather, news):
 
 def main():
     if "--mock" in sys.argv:
-        weather, news = mock_data()
+        weather, news, history = mock_data()
     else:
-        weather, news = fetch_weather(), fetch_news()
+        weather, news, history = fetch_weather(), fetch_news(), fetch_history()
     out = os.path.join(HERE, "out", "dash.png")
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    draw(weather, news).save(out, optimize=True)
+    draw(weather, news, history).save(out, optimize=True)
     print("wrote", out)
 
 
