@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Draws the Kindle dashboard: Bloomfield, NY weather + news headlines.
+"""Draws the Kindle dashboard: Bloomfield, NY weather + history facts.
 
 Output: dash.png (8-bit grayscale, no alpha) sized for the Kindle screen.
-Data: Open-Meteo (weather, no API key) and public RSS feeds (news).
+Data: Open-Meteo (weather, no API key) and Wikipedia "On this day" (history).
+Optional news: add RSS feeds to NEWS_FEEDS.
 Run with --mock to draw from sample data without internet.
 """
 import json
@@ -21,12 +22,9 @@ PLACE = "Bloomfield, NY"
 LAT, LON = 42.894, -77.430
 TZ = "America/New_York"
 WIDTH, HEIGHT = int(os.getenv("DASH_W", 1072)), int(os.getenv("DASH_H", 1448))  # Paperwhite 4
-NEWS_FEEDS = [
-    ("NPR", "https://feeds.npr.org/1001/rss.xml"),
-    ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
-]
+NEWS_FEEDS = []  # e.g. [("NPR", "https://feeds.npr.org/1001/rss.xml")]
 HEADLINES_PER_FEED = 2
-HISTORY_LINES = 3  # max lines for the history fact
+HISTORY_LINES = 6  # max lines per history fact
 # ------------------------------------------------
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,28 +84,27 @@ def fetch_news():
 
 
 def fetch_history():
-    """Alternates each refresh: 'On this day' vs 'This month in history' (another day this month)."""
+    """Two facts, new each refresh: one from today's date, one from another day this month."""
     import calendar
     import random
     import time
     now = datetime.now(ZoneInfo(TZ))
-    slot = int(time.time() // 1800)  # changes every 30 minutes
-    rng = random.Random(slot)
-    if slot % 2 == 0:
-        day, label = now.day, "ON THIS DAY"
-    else:
-        last = calendar.monthrange(now.year, now.month)[1]
-        day = rng.choice([d for d in range(1, last + 1) if d != now.day])
-        label = f"THIS MONTH IN HISTORY · {now.strftime('%B')} {day}"
-    url = f"https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/events/{now.month:02d}/{day:02d}"
-    try:
-        events = json.loads(get(url)).get("events", [])
-        events = [e for e in events if e.get("text") and e.get("year")]
-        e = rng.choice(events)
-        return label, f"{e['year']}: {e['text']}"
-    except Exception as ex:
-        print(f"history failed: {ex}", file=sys.stderr)
-        return None
+    rng = random.Random(int(time.time() // 1800))  # changes every 30 minutes
+    last = calendar.monthrange(now.year, now.month)[1]
+    other = rng.choice([d for d in range(1, last + 1) if d != now.day])
+    picks = [(now.day, "ON THIS DAY"),
+             (other, f"THIS MONTH IN HISTORY · {now.strftime('%B')} {other}")]
+    out = []
+    for day, label in picks:
+        url = f"https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/events/{now.month:02d}/{day:02d}"
+        try:
+            events = json.loads(get(url)).get("events", [])
+            events = [e for e in events if e.get("text") and e.get("year")]
+            e = rng.choice(events)
+            out.append((label, f"{e['year']}: {e['text']}"))
+        except Exception as ex:
+            print(f"history failed: {ex}", file=sys.stderr)
+    return out
 
 
 def mock_data():
@@ -137,7 +134,8 @@ def mock_data():
                         "Storm brings heavy flooding to coastal regions",
                         "Central bank holds interest rates steady",
                         "Archaeologists uncover ancient city beneath farmland"])]
-    hist = ("ON THIS DAY", "1905: Irish nationalist Arthur Griffith founds Sinn Féin as a political party with the main aim of establishing a dual monarchy in Ireland.")
+    hist = [("ON THIS DAY", "1905: Irish nationalist Arthur Griffith founds Sinn Féin as a political party with the main aim of establishing a dual monarchy in Ireland."),
+            ("THIS MONTH IN HISTORY · November 9", "1989: The Berlin Wall falls as East German officials open border crossings, allowing citizens to travel freely to West Berlin for the first time in decades, a turning point that leads to German reunification.")]
     return w, n, hist
 
 
@@ -218,25 +216,26 @@ def draw(weather, news, history=None):
     src, hed = F("DejaVuSans-Bold.ttf", int(26 * S)), F("DejaVuSerif.ttf", int(30 * S))
     wrap_chars = int((WIDTH - 2 * M - 30 * S) / (30 * S * 0.57))
 
-    # History fact
-    if history:
-        label, fact = history
+    # History facts
+    for label, fact in (history or []):
+        room = int((HEIGHT - M - y - 40 * S) // (40 * S))
+        if room < 1:
+            break
         d.text((M, y), label, font=src, fill=70)
         y += int(40 * S)
-        lines = textwrap.wrap(fact, wrap_chars + 2)
-        if len(lines) > HISTORY_LINES:
-            lines = lines[:HISTORY_LINES]
+        lines = textwrap.wrap(fact, wrap_chars)
+        keep = min(HISTORY_LINES, room)
+        if len(lines) > keep:
+            lines = lines[:keep]
             lines[-1] = lines[-1].rstrip(" ,;.") + "…"
-        hist_f = F("DejaVuSerif-Italic.ttf", int(30 * S)) if any(
+        hist_f = F("DejaVuSerif-Italic.ttf", int(31 * S)) if any(
             os.path.exists(os.path.join(dd, "DejaVuSerif-Italic.ttf")) for dd in FONT_DIRS) else hed
         for ln in lines:
             d.text((M, y), ln, font=hist_f, fill=0)
-            y += int(38 * S)
-        y += int(18 * S)
-        d.line((M, y, WIDTH - M, y), fill=150, width=max(1, int(2 * S)))
-        y += int(24 * S)
+            y += int(40 * S)
+        y += int(30 * S)
 
-    # News
+    # News (only if feeds are configured)
     line_h = int(38 * S)
     bottom = HEIGHT - M
     for name, titles in news:
@@ -254,7 +253,7 @@ def draw(weather, news, history=None):
                 y += line_h
             y += int(8 * S)
         y += int(10 * S)
-    if not news:
+    if NEWS_FEEDS and not news:
         d.text((M, y), "News unavailable right now.", font=hed, fill=80)
 
     return img
@@ -263,8 +262,10 @@ def draw(weather, news, history=None):
 def main():
     if "--mock" in sys.argv:
         weather, news, history = mock_data()
+        if not NEWS_FEEDS:
+            news = []
     else:
-        weather, news, history = fetch_weather(), fetch_news(), fetch_history()
+        weather, news, history = fetch_weather(), fetch_news() if NEWS_FEEDS else [], fetch_history()
     out = os.path.join(HERE, "out", "dash.png")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     draw(weather, news, history).save(out, optimize=True)
