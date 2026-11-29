@@ -83,8 +83,32 @@ def fetch_news():
     return out
 
 
+US_WORDS = (
+    "United States", "U.S.", "American", "Congress", "Senate", "Supreme Court",
+    "President", "White House", "Washington", "New York", "California", "Texas", "Chicago",
+    "Boston", "Philadelphia", "Virginia", "Florida", "Ohio", "Pennsylvania", "Massachusetts",
+    "Michigan", "Georgia", "Carolina", "Kentucky", "Tennessee", "Alabama", "Mississippi",
+    "Louisiana", "Missouri", "Illinois", "Union Army", "Confederate", "NASA", "Apollo",
+    "Alaska", "Hawaii", "Los Angeles", "Detroit", "Pearl Harbor", "Lincoln", "Roosevelt",
+)
+FUN_WORDS = (
+    "film", "movie", "premiere", "television", "TV ", "broadcast", "radio", "album", "song",
+    "Billboard", "Broadway", "musical", "Beatles", "Elvis", "Disney", "Hollywood",
+    "Academy Award", "Oscar", "Grammy", "Emmy", "comic", "cartoon", "sitcom", "rock and roll", "rock band",
+    "concert", "World Series", "Super Bowl", "NFL", "baseball", "video game", "Nintendo",
+    "debut",
+)
+
+
+def _score(text):
+    us = any(w in text for w in US_WORDS)
+    fun = any(w.lower() in text.lower() for w in FUN_WORDS)
+    return (4 if us else 0) + (3 if fun else 0)
+
+
 def fetch_history():
-    """Two facts, new each refresh: one from today's date, one from another day this month."""
+    """Two facts, new each refresh: one from today's date, one from another day this month.
+    Leans toward U.S. history and entertainment (movies, TV, music, sports)."""
     import calendar
     import random
     import time
@@ -96,11 +120,17 @@ def fetch_history():
              (other, f"THIS MONTH IN HISTORY · {now.strftime('%B')} {other}")]
     out = []
     for day, label in picks:
-        url = f"https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/events/{now.month:02d}/{day:02d}"
+        url = f"https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/all/{now.month:02d}/{day:02d}"
         try:
-            events = json.loads(get(url)).get("events", [])
-            events = [e for e in events if e.get("text") and e.get("year")]
-            e = rng.choice(events)
+            data = json.loads(get(url))
+            events = data.get("events", []) + data.get("selected", [])
+            seen, pool = set(), []
+            for e in events:
+                if e.get("text") and e.get("year") and e["text"] not in seen:
+                    seen.add(e["text"])
+                    pool.append(e)
+            weights = [1 + _score(e["text"]) * 3 for e in pool]  # US/entertainment ~10-20x likelier
+            e = rng.choices(pool, weights=weights, k=1)[0]
             out.append((label, f"{e['year']}: {e['text']}"))
         except Exception as ex:
             print(f"history failed: {ex}", file=sys.stderr)
@@ -148,7 +178,7 @@ def draw(weather, news, history=None):
     d = ImageDraw.Draw(img)
     M = int(48 * S)  # margin
     now = datetime.now(ZoneInfo(TZ))
-    y = M
+    y = int(78 * S)  # top strip left blank for the Kindle's battery readout
 
     # Header: date + place
     d.text((M, y), now.strftime("%A, %B %-d"), font=F("DejaVuSerif-Bold.ttf", int(52 * S)), fill=0)
